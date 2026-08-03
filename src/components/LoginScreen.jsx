@@ -54,25 +54,7 @@ export const LoginScreen = ({ onOpenConfig }) => {
       position: 'relative'
     }}>
       
-      {/* Botón de configuración BD para Desktop */}
-      <button 
-        onClick={onOpenConfig}
-        className="btn btn-secondary btn-sm glass-panel-glow"
-        style={{ 
-          position: 'absolute', 
-          bottom: '24px', 
-          right: '24px', 
-          display: 'flex', 
-          alignItems: 'center', 
-          gap: '8px',
-          padding: '8px 16px',
-          borderRadius: 'var(--radius-full)'
-        }}
-        title="Configurar Supabase y Script SQL"
-      >
-        <Database size={16} />
-        <span>Conexión BD</span>
-      </button>
+
 
       <div className="glass-panel-glow animate-fade-in" style={{ 
         width: '100%', 
