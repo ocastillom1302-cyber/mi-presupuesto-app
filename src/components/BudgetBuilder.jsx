@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { getBudgetRows, updateBudgetSettings, createBudgetRow, updateBudgetRow, deleteBudgetRow, createBudgetRowsBatch } from '../lib/budgetService';
 import { getApus } from '../lib/apuService';
 import { exportBudgetToPDF, exportBudgetToExcel } from '../lib/exportService';
@@ -30,6 +30,12 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
   const fileInputRef = React.useRef(null);
   const [isImporting, setIsImporting] = useState(false);
   const [isOptionsMenuOpen, setIsOptionsMenuOpen] = useState(false);
+
+  // Drag & Drop state
+  const [draggedRowId, setDraggedRowId] = useState(null);
+  const [dragOverRowId, setDragOverRowId] = useState(null);
+  const [dragOverPosition, setDragOverPosition] = useState(null); // 'above' or 'below'
+  const [dragOverMode, setDragOverMode] = useState(null); // 'row' | 'inside' | 'root'
 
   const [editMetadataTemp, setEditMetadataTemp] = useState({ title: '', budget_number: '', client: '' });
   
@@ -117,6 +123,9 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
   const handleConfirmChapterAdd = async (title) => {
     setIsChapterModalOpen(false);
     
+    // Never allow a root chapter to be created as a sub-chapter
+    const level = chapterModalData.parentId ? chapterModalData.level : 0;
+    
     let newOrder = sortedRows.length > 0 ? sortedRows[sortedRows.length - 1].order_index + 100 : 100;
     let newCode = '';
     
@@ -156,13 +165,62 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
       newCode = `${topLevelChapters.length + 1}`;
     }
 
+    // Recalculate all codes from the tree so the new chapter gets the correct next number
+    // (e.g. if chapters 1,2 exist and 1 has sub-chapters, the new chapter is 3, not 1.1)
+    const withNewRow = [...sortedRows, {
+      row_type: 'title',
+      level: level,
+      code: newCode,
+      order_index: newOrder,
+      description: title,
+    }];
+    const recalcTree = (flatRows) => {
+      const sorted = [...flatRows].sort((a, b) => (a.order_index || 0) - (b.order_index || 0));
+      const root = { children: [], items: [] };
+      const stack = [root];
+      sorted.forEach(row => {
+        if (row.row_type === 'title') {
+          const lvl = row.level || 0;
+          while (stack.length > lvl + 1) stack.pop();
+          const parent = stack[stack.length - 1];
+          const node = { ...row, children: [], items: [] };
+          parent.children.push(node);
+          stack.push(node);
+        } else {
+          const parent = stack[stack.length - 1];
+          parent.items.push({ ...row });
+        }
+      });
+      return root;
+    };
+    const recalcCodes = (root) => {
+      const assign = (nodes, parentCode = '') => {
+        let counter = 0;
+        nodes.forEach(node => {
+          if (node.row_type === 'title') {
+            counter++;
+            node.code = parentCode ? `${parentCode}.${counter}` : `${counter}`;
+            node.items.forEach((it, idx) => { it.code = `${node.code}.${idx + 1}`; });
+            assign(node.children || [], node.code);
+          }
+        });
+      };
+      assign(root.children, '');
+    };
+    const tree = recalcTree(withNewRow);
+    recalcCodes(tree);
+    const newChapterNode = tree.children.find(ch => ch.description === title);
+    if (newChapterNode) {
+      newCode = newChapterNode.code;
+    }
+
     try {
       await createBudgetRow({
         budget_id: budget.id,
         row_type: 'title',
         order_index: newOrder,
         code: newCode,
-        level: chapterModalData.level,
+        level: level,
         description: title,
       });
       loadData();
@@ -206,11 +264,11 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
         if (isDirectChild) directItems.push(r);
       }
       
-      // Find the last item/row position to insert after
+      // Find the last DIRECT row position to insert after (stop at any sub-chapter title so new items append to this chapter, not inside a sub-chapter)
       let insertAfterIndex = chapterIndex;
       for (let i = chapterIndex + 1; i < currentSortedRows.length; i++) {
         const r = currentSortedRows[i];
-        if (r.row_type === 'title' && (r.level || 0) <= chapterLevel) break;
+        if (r.row_type === 'title') break; // next chapter, parent chapter or sub-chapter → stop
         insertAfterIndex = i;
       }
       const lastOrderIndex = currentSortedRows[insertAfterIndex].order_index;
@@ -262,6 +320,242 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
     } catch (error) {
       console.error(error);
     }
+  };
+
+  // ── Drag & Drop handlers (full tree reordering) ──
+  const handleDragStart = (e, rowId) => {
+    e.stopPropagation(); // prevent ancestor chapter card from hijacking the drag
+    setDraggedRowId(rowId);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', rowId);
+    const el = e.currentTarget || e.target;
+    if (el) {
+      el.style.opacity = '0.4';
+    }
+  };
+
+  const handleDragEnd = (e) => {
+    const el = e.currentTarget || e.target;
+    if (el) {
+      el.style.opacity = '1';
+    }
+    resetDrag();
+  };
+
+  const resetDrag = () => {
+    setDraggedRowId(null);
+    setDragOverRowId(null);
+    setDragOverPosition(null);
+    setDragOverMode(null);
+  };
+
+  const handleDragOver = (e, rowId) => {
+    e.preventDefault();
+    e.stopPropagation(); // avoid bubbling to parent drop zones (items-list / chapter card)
+    e.dataTransfer.dropEffect = 'move';
+    if (rowId === draggedRowId) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const midY = rect.top + rect.height / 2;
+    const position = e.clientY < midY ? 'above' : 'below';
+    setDragOverMode('row');
+    setDragOverRowId(rowId);
+    setDragOverPosition(position);
+  };
+
+  const handleDragOverInside = (e, rowId) => {
+    e.preventDefault();
+    e.stopPropagation(); // avoid bubbling to the chapter card dragover
+    e.dataTransfer.dropEffect = 'move';
+    if (rowId === draggedRowId) return;
+    setDragOverMode(rowId === draggedRowId ? null : 'inside');
+    setDragOverRowId(rowId !== draggedRowId ? rowId : null);
+    setDragOverPosition(null);
+  };
+
+  const handleDragOverRoot = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    setDragOverMode('root');
+    setDragOverRowId(null);
+    setDragOverPosition(null);
+  };
+
+  const handleDragLeave = (e) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) {
+      setDragOverRowId(null);
+      setDragOverPosition(null);
+      setDragOverMode(null);
+    }
+  };
+
+  // Build a mutable tree from the flat rows, preserving hierarchy via level + order_index
+  const buildTree = () => {
+    const sorted = [...rows].sort((a, b) => (a.order_index || 0) - (b.order_index || 0));
+    const root = { key: '__root__', row_type: 'root', children: [], items: [] };
+    const stack = [root];
+    sorted.forEach(row => {
+      if (row.row_type === 'title' || row.row_type === 'chapter') {
+        const lvl = row.level || 0;
+        while (stack.length > lvl + 1) stack.pop();
+        const parent = stack[stack.length - 1];
+        const node = { ...row, children: [], items: [] };
+        parent.children.push(node);
+        stack.push(node);
+      } else {
+        const parent = stack[stack.length - 1];
+        parent.items.push({ ...row });
+      }
+    });
+    return root;
+  };
+
+  // Find a node by id in the tree
+  const findInTree = (node, id) => {
+    if (!node) return null;
+    if (Array.isArray(node.children)) {
+      for (let i = 0; i < node.children.length; i++) {
+        const ch = node.children[i];
+        if (ch.id === id) return { holder: 'children', parent: node, index: i, node: ch };
+        const res = findInTree(ch, id);
+        if (res) return res;
+      }
+    }
+    if (Array.isArray(node.items)) {
+      const idx = node.items.findIndex(x => x.id === id);
+      if (idx !== -1) return { holder: 'items', parent: node, index: idx, node: node.items[idx] };
+    }
+    return null;
+  };
+
+  // Re-flatten the tree back into the flat rows array, recomputing order_index
+  const flattenTree = (root) => {
+    const out = [];
+    (root.items || []).forEach(item => out.push({ ...item }));
+    const walk = (parent, depth) => {
+      (parent.children || []).forEach(ch => {
+        out.push({ ...ch, level: depth });
+        (ch.items || []).forEach(item => out.push({ ...item }));
+        walk(ch, depth + 1);
+      });
+    };
+    walk(root, 0);
+    out.forEach((r, i) => { r.order_index = (i + 1) * 100; });
+    return out;
+  };
+
+  // Persist changed rows after a move
+  const persistChanges = async (newRows) => {
+    const changed = newRows.filter(nr => {
+      const old = rows.find(r => r.id === nr.id);
+      return old && (old.order_index !== nr.order_index || old.level !== nr.level);
+    });
+    if (changed.length === 0) return;
+    try {
+      await Promise.all(changed.map(r =>
+        updateBudgetRow(r.id, { order_index: r.order_index, level: r.level }, budget.id)
+      ));
+    } catch (error) {
+      console.error('Error persisting reorder:', error);
+    }
+  };
+
+  // mode: 'row' (drop above/below a target), 'inside' (nest into a chapter), 'root' (drop at root)
+  const performMove = (mode, targetId) => {
+    if (!draggedRowId) return;
+    if (mode !== 'root' && draggedRowId === targetId) { resetDrag(); return; }
+
+    try {
+      const root = buildTree();
+      const srcLoc = findInTree(root, draggedRowId);
+      if (!srcLoc) { resetDrag(); return; }
+      const srcNode = srcLoc.node;
+      const isChapter = !!srcNode.children;
+
+      // Remove source node from its current location
+      srcLoc.parent[srcLoc.holder].splice(srcLoc.index, 1);
+
+      if (mode === 'root') {
+        // Drop outside any chapter → place at top level
+        if (isChapter) root.children.push(srcNode);
+        else root.items.push(srcNode);
+      } else if (mode === 'inside') {
+        const tgtLoc = findInTree(root, targetId);
+        if (!tgtLoc || draggedRowId === tgtLoc.node.id) { resetDrag(); return; }
+        const tgtIsChapter = !!tgtLoc.node.children;
+        // Nest the dragged node as a child of the target chapter
+        if (tgtIsChapter) {
+          if (isChapter) tgtLoc.node.children.push(srcNode);
+          else tgtLoc.node.items.push(srcNode);
+        } else {
+          // Target is an item → nest under that item's parent chapter
+          if (isChapter) tgtLoc.parent.children.push(srcNode);
+          else tgtLoc.parent.items.push(srcNode);
+        }
+      } else {
+        // 'move': drop above/below a sibling target within its container
+        let tgtLoc = findInTree(root, targetId);
+        if (!tgtLoc) { resetDrag(); return; }
+        const tgtIsChapter = !!tgtLoc.node.children;
+
+        if (isChapter !== tgtIsChapter) {
+          // Cross-type drop:
+          // - Item dragged onto a chapter row → nest it inside that chapter
+          // - Chapter dragged onto an item row → place it after the item in the same parent
+          if (!isChapter && tgtIsChapter) {
+            tgtLoc.node.items.push(srcNode);
+          } else {
+            tgtLoc.parent.children.push(srcNode);
+          }
+        } else {
+          const holder = tgtLoc.holder;
+          const container = tgtLoc.parent[holder];
+          let pos = container.findIndex(x => x.id === tgtLoc.node.id);
+          if (pos === -1) pos = 0;
+          if (dragOverPosition === 'below') pos = Math.min(pos + 1, container.length);
+          container.splice(pos, 0, srcNode);
+        }
+      }
+
+      const newOrdered = flattenTree(root);
+      setRows(newOrdered);
+      persistChanges(newOrdered);
+    } catch (error) {
+      console.error('Error moving row:', error);
+      loadData();
+    } finally {
+      resetDrag();
+    }
+  };
+
+  const handleDrop = (e, targetRowId) => {
+    e.preventDefault();
+    e.stopPropagation();
+    performMove('move', targetRowId);
+  };
+
+  const handleDropInside = (e, targetRowId) => {
+    e.preventDefault();
+    e.stopPropagation();
+    performMove('inside', targetRowId);
+  };
+
+  const handleDropToRoot = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    performMove('root');
+  };
+
+  const getDragStyle = (rowId) => {
+    if (dragOverRowId !== rowId || !dragOverPosition) return {};
+    if (dragOverMode === 'inside') {
+      return { boxShadow: 'inset 0 0 0 3px var(--accent-primary)', borderRadius: 'var(--radius-md)' };
+    }
+    return {
+      borderTop: dragOverPosition === 'above' ? '3px solid var(--accent-primary)' : 'none',
+      borderBottom: dragOverPosition === 'below' ? '3px solid var(--accent-primary)' : 'none',
+    };
   };
 
   const updateRowField = async (id, field, value) => {
@@ -443,14 +737,55 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
       }
     });
 
+    // Auto-compute codes dynamically based on position in the tree
+    const assignCodes = (nodes, parentCode = '') => {
+      let chapterCounter = 0;
+      nodes.forEach(node => {
+        if (node.row_type === 'title' || node.children) {
+          chapterCounter++;
+          node._computedCode = parentCode ? `${parentCode}.${chapterCounter}` : `${chapterCounter}`;
+          // Number items under this chapter
+          node.items.forEach((item, idx) => {
+            item._computedCode = `${node._computedCode}.${idx + 1}`;
+          });
+          // Recurse into sub-chapters
+          if (node.children && node.children.length > 0) {
+            assignCodes(node.children, node._computedCode);
+          }
+        }
+      });
+    };
+    assignCodes(structuredData);
+
     const renderNode = (node) => {
       if (node.isLoose || node.row_type === 'item') {
         const item = node;
         return (
-          <div key={item.id} className={item.isLoose ? "budget-item-row budget-item-row-loose" : "budget-item-row"} style={item.isLoose ? { margin: '0 16px' } : {}}>
+          <div 
+            key={item.id} 
+            className={item.isLoose ? "budget-item-row budget-item-row-loose" : "budget-item-row"} 
+            style={{ 
+              ...(item.isLoose ? { margin: '0 16px' } : {}),
+              ...getDragStyle(item.id),
+              transition: 'border 0.15s ease',
+              opacity: draggedRowId === item.id ? 0.4 : 1,
+            }}
+            onDragOver={(e) => handleDragOver(e, item.id)}
+            onDragLeave={handleDragLeave}
+            onDrop={(e) => handleDrop(e, item.id)}
+          >
+            <div
+              style={{ display: 'flex', alignItems: 'center', gap: '4px', cursor: 'grab', color: 'var(--text-muted)', opacity: 0.4, fontSize: '14px', userSelect: 'none' }}
+              title="Arrastrar para reordenar"
+              draggable
+              onDragStart={(e) => handleDragStart(e, item.id)}
+              onDragEnd={handleDragEnd}
+            >
+              ⠿
+            </div>
             <input 
               type="text" 
-              value={item.code || ''} 
+              value={item._computedCode || item.code || ''} 
               readOnly
               className="modern-input"
               style={{ fontFamily: 'monospace', width: '80px', background: 'transparent', border: 'none', color: 'var(--accent-primary)' }}
@@ -506,10 +841,32 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
       }
 
       return (
-        <div key={node.id} className="budget-chapter-card" style={{ marginLeft: `${(node.level || 0) * 16}px`, marginTop: (node.level || 0) > 0 ? '8px' : '24px' }}>
+        <div 
+          key={node.id} 
+          className="budget-chapter-card" 
+          style={{ 
+            marginLeft: `${(node.level || 0) * 16}px`, 
+            marginTop: (node.level || 0) > 0 ? '8px' : '24px',
+            ...getDragStyle(node.id),
+            transition: 'border 0.15s ease',
+            opacity: draggedRowId === node.id ? 0.4 : 1,
+          }}
+          onDragOver={(e) => handleDragOver(e, node.id)}
+          onDragLeave={handleDragLeave}
+          onDrop={(e) => handleDrop(e, node.id)}
+        >
           <div className="budget-chapter-header">
+            <div
+              style={{ display: 'flex', alignItems: 'center', gap: '4px', cursor: 'grab', color: 'var(--text-muted)', opacity: 0.5, fontSize: '18px', userSelect: 'none' }}
+              title="Arrastrar para reordenar"
+              draggable
+              onDragStart={(e) => handleDragStart(e, node.id)}
+              onDragEnd={handleDragEnd}
+            >
+              ⠿
+            </div>
             <span style={{ fontSize: '1.2rem', fontWeight: 'bold', color: 'var(--accent-primary)', minWidth: '40px' }}>
-              {node.code}
+              {node._computedCode || node.code}
             </span>
             <input 
               type="text" 
@@ -546,7 +903,20 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
             </button>
           </div>
           
-          <div className="budget-items-list">
+          <div
+            className="budget-items-list"
+            onDragOver={(e) => handleDragOverInside(e, node.id)}
+            onDragLeave={handleDragLeave}
+            onDrop={(e) => handleDropInside(e, node.id)}
+            style={{
+              outline: dragOverMode === 'inside' && dragOverRowId === node.id ? '3px dashed var(--accent-primary)' : 'none',
+              outlineOffset: '4px',
+              borderRadius: 'var(--radius-md)',
+              background: dragOverMode === 'inside' && dragOverRowId === node.id ? 'rgba(74,158,255,0.08)' : 'transparent',
+              transition: 'outline 0.15s ease, background 0.15s ease',
+              minHeight: '40px',
+            }}
+          >
             {node.items.map(item => renderNode(item))}
             {node.children.map(child => renderNode(child))}
           </div>
@@ -683,6 +1053,7 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
         <div className="budget-builder-container">
           {structuredData.some(g => g.items && g.items.length > 0) && (
             <div className="budget-global-header">
+              <div></div>
               <div>Ítem</div>
               <div>Partida / APU</div>
               <div>Unidad</div>
@@ -693,6 +1064,27 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
             </div>
           )}
           {structuredData.map(node => renderNode(node))}
+          <div
+            className="budget-root-dropzone"
+            onDragOver={handleDragOverRoot}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDropToRoot}
+            style={{
+              marginTop: '16px',
+              borderRadius: 'var(--radius-md)',
+              border: dragOverMode === 'root' ? '3px dashed var(--accent-primary)' : '2px dashed rgba(255,255,255,0.12)',
+              color: dragOverMode === 'root' ? 'var(--accent-primary)' : 'var(--text-muted)',
+              padding: '18px',
+              textAlign: 'center',
+              fontSize: '0.9rem',
+              opacity: 0.8,
+              transition: 'border-color 0.15s ease, color 0.15s ease, background 0.15s ease',
+              background: dragOverMode === 'root' ? 'rgba(74,158,255,0.06)' : 'transparent',
+              pointerEvents: 'auto'
+            }}
+          >
+            Suelta aquí para mover al nivel raíz (fuera de capítulos)
+          </div>
           {/* Footer Card */}
           <div className="budget-footer-card">
             <div className="footer-row">
