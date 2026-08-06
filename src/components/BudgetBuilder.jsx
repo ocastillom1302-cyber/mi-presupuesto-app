@@ -118,10 +118,26 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
     setIsChapterModalOpen(false);
     
     let newOrder = sortedRows.length > 0 ? sortedRows[sortedRows.length - 1].order_index + 100 : 100;
+    let newCode = '';
     
     if (chapterModalData.parentId) {
+      // Subcapítulo: buscar el padre y calcular código hijo
       const parentIndex = sortedRows.findIndex(r => r.id === chapterModalData.parentId);
       if (parentIndex !== -1) {
+        const parentRow = sortedRows[parentIndex];
+        const parentCode = parentRow.code || '';
+        
+        // Contar subcapítulos existentes bajo este padre
+        let subchapterCount = 0;
+        for (let i = parentIndex + 1; i < sortedRows.length; i++) {
+          const r = sortedRows[i];
+          if (r.row_type === 'title' && (r.level || 0) <= (parentRow.level || 0)) break;
+          if (r.row_type === 'title' && (r.level || 0) === chapterModalData.level) {
+            subchapterCount++;
+          }
+        }
+        newCode = parentCode ? `${parentCode}.${subchapterCount + 1}` : `${subchapterCount + 1}`;
+        
         let insertIndex = parentIndex + 1;
         while (insertIndex < sortedRows.length) {
           const r = sortedRows[insertIndex];
@@ -134,6 +150,10 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
            newOrder = sortedRows[insertIndex - 1].order_index + 1;
         }
       }
+    } else {
+      // Capítulo principal (nivel 0): contar capítulos de nivel 0 existentes
+      const topLevelChapters = sortedRows.filter(r => r.row_type === 'title' && (r.level || 0) === 0);
+      newCode = `${topLevelChapters.length + 1}`;
     }
 
     try {
@@ -141,7 +161,7 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
         budget_id: budget.id,
         row_type: 'title',
         order_index: newOrder,
-        code: '',
+        code: newCode,
         level: chapterModalData.level,
         description: title,
       });
@@ -165,24 +185,52 @@ export const BudgetBuilder = ({ budget, onBack, onOpenProgress }) => {
       const chapterIndex = currentSortedRows.findIndex(r => r.id === chapterId);
       if (chapterIndex === -1) return;
 
-      const nextChapterIndex = currentSortedRows.findIndex((r, idx) => idx > chapterIndex && r.row_type === 'title');
-      const itemsInChapter = currentSortedRows.slice(chapterIndex + 1, nextChapterIndex !== -1 ? nextChapterIndex : currentSortedRows.length);
+      const chapterRow = currentSortedRows[chapterIndex];
+      const chapterCode = chapterRow.code || '';
+      const chapterLevel = chapterRow.level || 0;
+
+      // Find all direct items under this chapter (not items under sub-chapters)
+      const directItems = [];
+      for (let i = chapterIndex + 1; i < currentSortedRows.length; i++) {
+        const r = currentSortedRows[i];
+        if (r.row_type === 'title' && (r.level || 0) <= chapterLevel) break;
+        if (r.row_type === 'title') continue; // skip sub-chapter titles
+        // Only count items directly under this chapter (before any sub-chapter)
+        let isDirectChild = true;
+        for (let j = chapterIndex + 1; j < i; j++) {
+          if (currentSortedRows[j].row_type === 'title' && (currentSortedRows[j].level || 0) > chapterLevel) {
+            isDirectChild = false;
+            break;
+          }
+        }
+        if (isDirectChild) directItems.push(r);
+      }
       
-      const lastOrderIndex = itemsInChapter.length > 0 ? itemsInChapter[itemsInChapter.length - 1].order_index : currentSortedRows[chapterIndex].order_index;
+      // Find the last item/row position to insert after
+      let insertAfterIndex = chapterIndex;
+      for (let i = chapterIndex + 1; i < currentSortedRows.length; i++) {
+        const r = currentSortedRows[i];
+        if (r.row_type === 'title' && (r.level || 0) <= chapterLevel) break;
+        insertAfterIndex = i;
+      }
+      const lastOrderIndex = currentSortedRows[insertAfterIndex].order_index;
       
+      // Find the highest item number suffix under this chapter
       let highestSuffix = 0;
-      itemsInChapter.forEach(item => {
-         const parts = item.code.split('.');
-         if (parts.length > 1) {
-            const suffix = parseInt(parts[1]);
-            if (!isNaN(suffix) && suffix > highestSuffix) {
-               highestSuffix = suffix;
-            }
-         }
+      directItems.forEach(item => {
+        if (item.code && chapterCode) {
+          // Parse the last number segment from the code
+          const parts = item.code.split('.');
+          const lastPart = parseInt(parts[parts.length - 1]);
+          if (!isNaN(lastPart) && lastPart > highestSuffix) {
+            highestSuffix = lastPart;
+          }
+        }
       });
       
       const newRowsPromises = selectedApus.map((apu, idx) => {
-        const itemCode = `${currentSortedRows[chapterIndex].code}.${highestSuffix + idx + 1}`;
+        const itemNumber = highestSuffix + idx + 1;
+        const itemCode = chapterCode ? `${chapterCode}.${itemNumber}` : `${itemNumber}`;
         const newOrder = lastOrderIndex + idx + 1;
         
         return createBudgetRow({
