@@ -5,6 +5,7 @@ import { getApus, createApu, deleteApu, getApuResources, createApuResource, dele
 import { Plus, Trash2, Search, ArrowLeft, Package, DollarSign, PenTool, Users, Truck, Copy, Edit2, Save, X, Database, Download, Upload, MoreVertical, FileSpreadsheet } from 'lucide-react';
 import { getMasterResources } from '../lib/masterResourceService';
 import { MasterSearchModal } from './MasterSearchModal';
+import PrestoImportModal from './PrestoImportModal';
 import * as XLSX from 'xlsx';
 export const ApuCatalog = () => {
   const [apus, setApus] = useState([]);
@@ -42,6 +43,7 @@ export const ApuCatalog = () => {
   const [showMasterSearch, setShowMasterSearch] = useState(false);
   const [targetForm, setTargetForm] = useState(''); // 'newApu' or 'existingApu'
   const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const [showPrestoImport, setShowPrestoImport] = useState(false);
 
   useEffect(() => {
     const fetchUser = async () => {
@@ -793,6 +795,10 @@ export const ApuCatalog = () => {
                   <button onClick={() => { fileInputRef.current?.click(); setShowToolsMenu(false); }} style={{ width: '100%', display: 'flex', alignItems: 'center', gap: '12px', padding: '14px 20px', background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '0.9rem', transition: 'background 0.15s' }} onMouseEnter={e => e.target.style.background = 'rgba(255,255,255,0.05)'} onMouseLeave={e => e.target.style.background = 'transparent'}>
                     <Upload size={16} style={{ color: '#3b82f6', flexShrink: 0 }} /> Importar desde Excel
                   </button>
+                  <div style={{ height: '1px', background: 'rgba(255,255,255,0.06)', margin: '0 12px' }} />
+                  <button onClick={() => { setShowPrestoImport(true); setShowToolsMenu(false); }} style={{ width: '100%', display: 'flex', alignItems: 'center', gap: '12px', padding: '14px 20px', background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '0.9rem', transition: 'background 0.15s' }} onMouseEnter={e => e.target.style.background = 'rgba(255,255,255,0.05)'} onMouseLeave={e => e.target.style.background = 'transparent'}>
+                    <FileSpreadsheet size={16} style={{ color: '#f59e0b', flexShrink: 0 }} /> Importar APUs (PRESTO)
+                  </button>
                 </div>
               </>
             )}
@@ -1143,6 +1149,14 @@ export const ApuCatalog = () => {
       )}
       </div>
     )}
+
+      {/* Modal Importación PRESTO */}
+      {showPrestoImport && (
+        <PrestoImportModal
+          onClose={() => setShowPrestoImport(false)}
+          onImported={() => loadApus()}
+        />
+      )}
     </div>
   );
 };
