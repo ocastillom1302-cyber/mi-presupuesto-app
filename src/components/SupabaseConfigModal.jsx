@@ -142,7 +142,7 @@ CREATE TABLE IF NOT EXISTS public.budgets (
   budget_number TEXT NOT NULL,
   title TEXT NOT NULL,
   client TEXT NOT NULL,
-  amount NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  amount NUMERIC(18, 2) NOT NULL DEFAULT 0,
   utility_percentage NUMERIC(5, 2) NOT NULL DEFAULT 10.00,
   tax_percentage NUMERIC(5, 2) NOT NULL DEFAULT 19.00,
   status TEXT NOT NULL DEFAULT 'Borrador' CHECK (status IN ('Borrador', 'En Revisión', 'Aprobado', 'Rechazado')),
@@ -199,8 +199,8 @@ CREATE TABLE IF NOT EXISTS public.apu_resources (
   description TEXT NOT NULL,
   unit TEXT NOT NULL,
   quantity NUMERIC(15, 4) NOT NULL DEFAULT 0,
-  unit_price NUMERIC(15, 2) NOT NULL DEFAULT 0,
-  total_price NUMERIC(15, 2) GENERATED ALWAYS AS (quantity * unit_price) STORED,
+  unit_price NUMERIC(18, 2) NOT NULL DEFAULT 0,
+  total_price NUMERIC(18, 2) GENERATED ALWAYS AS (quantity * unit_price) STORED,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
@@ -227,8 +227,8 @@ CREATE TABLE IF NOT EXISTS public.budget_rows (
   description TEXT NOT NULL,
   unit TEXT,
   quantity NUMERIC(15, 4) DEFAULT 0,
-  unit_price NUMERIC(15, 2) DEFAULT 0,
-  total_price NUMERIC(15, 2) DEFAULT 0,
+  unit_price NUMERIC(18, 2) DEFAULT 0,
+  total_price NUMERIC(18, 2) DEFAULT 0,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
